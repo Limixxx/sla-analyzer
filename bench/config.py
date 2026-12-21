@@ -143,6 +143,18 @@ class RequestConfig:
     output_weights: List[float] = field(default_factory=lambda: [0.7, 0.3])
     temperature: float = 0.7
     stream: bool = True
+    # 关闭思考模式（推理模型）。压测口径下思考内容不产生可见输出，却会吃掉
+    # max_tokens 预算：思考 token 占满后 finish_reason=length 且 content 为空，
+    # 请求会被判为 empty_completion，SLA 指标失真。因此默认关闭。
+    # 关闭方式因后端而异（vLLM/SGLang 走 chat_template_kwargs.enable_thinking，
+    # 部分网关走顶层 enable_thinking），故用 thinking_body 可配置。
+    disable_thinking: bool = True
+    thinking_body: Dict[str, Any] = field(
+        default_factory=lambda: {"chat_template_kwargs": {"enable_thinking": False}}
+    )
+    # 无条件合并进请求体的附加字段（如 reasoning_effort、top_p 等服务端专有参数）。
+    # 与 thinking_body 的键重叠时，thinking_body 优先合并在其后。
+    extra_body: Dict[str, Any] = field(default_factory=dict)
     unique_prefix: bool = True        # 每请求加唯一前缀，规避前缀缓存干扰
     seed: int = 20241030
     chars_per_token: float = 3.5      # 无 tokenizer 时的字符/token 估算比
@@ -301,6 +313,7 @@ class Config:
             "path": self.service.path,
             "model": self.service.model,
             "stream": self.requests.stream,
+            "disable_thinking": self.requests.disable_thinking,
             "concurrency_steps": list(self.load.concurrency_steps),
             "stage_duration_s": self.load.stage_duration_s,
             "max_stage_duration_s": self.load.max_stage_duration_s,
@@ -396,6 +409,16 @@ def _int_list(mapping: Dict[str, Any], key: str, where: str) -> Optional[List[in
     if not isinstance(raw, list) or not all(isinstance(v, int) and not isinstance(v, bool) for v in raw):
         raise ConfigError(f"[{where}] 字段 {key} 必须为整数数组")
     return list(raw)
+
+
+def _dict_field(mapping: Dict[str, Any], key: str, default: Dict[str, Any], where: str) -> Dict[str, Any]:
+    """读取字典型字段（如 extra_body）并做浅拷贝，避免共享默认值。"""
+    raw = mapping.get(key)
+    if raw is None:
+        return dict(default)
+    if not isinstance(raw, dict):
+        raise ConfigError(f"[{where}] 字段 {key} 必须为表格（TOML table / JSON object）")
+    return dict(raw)
 
 
 def _field_default(cls: type, name: str) -> Any:
@@ -540,6 +563,13 @@ def load_config(path: str) -> Config:
         or _field_default(RequestConfig, "output_weights"),
         temperature=_optional(req_raw, "temperature", RequestConfig.temperature, float, "requests"),
         stream=_optional(req_raw, "stream", RequestConfig.stream, bool, "requests"),
+        disable_thinking=_optional(
+            req_raw, "disable_thinking", RequestConfig.disable_thinking, bool, "requests"
+        ),
+        thinking_body=_dict_field(
+            req_raw, "thinking_body", _field_default(RequestConfig, "thinking_body"), "requests"
+        ),
+        extra_body=_dict_field(req_raw, "extra_body", _field_default(RequestConfig, "extra_body"), "requests"),
         unique_prefix=_optional(req_raw, "unique_prefix", RequestConfig.unique_prefix, bool, "requests"),
         seed=_optional(req_raw, "seed", RequestConfig.seed, int, "requests"),
         chars_per_token=_optional(req_raw, "chars_per_token", RequestConfig.chars_per_token, float, "requests"),
@@ -668,6 +698,11 @@ def validate(cfg: Config) -> None:
         raise ConfigError("权重数组之和不能为 0")
     if r.chars_per_token <= 0:
         raise ConfigError("requests.chars_per_token 必须为正数")
+    if r.disable_thinking and not r.thinking_body:
+        raise ConfigError(
+            "requests.disable_thinking=true 时 thinking_body 不能为空（需给出关闭思考的参数，"
+            "如 chat_template_kwargs={enable_thinking=false}）"
+        )
 
     # 报告选择与容量场景价值目标（docs/07 §7.10）
     if not cfg.report.kinds:

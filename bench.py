@@ -376,9 +376,16 @@ async def _probe_impl(cfg: Config) -> int:
         print(f"[probe] GET /v1/models 失败（可忽略）: {type(exc).__name__}: {exc}")
 
     factory = PromptFactory(cfg.requests)
-    spec = RequestSpec(prompt_tokens_target=64, max_tokens=64)
+    # probe 的输出长度取配置中最短的 output_token_choices（典型请求），
+    # 不硬编码：推理模型下过小的 max_tokens 会被思考吃光而归为 reasoning_only
+    probe_max_tokens = min(cfg.requests.output_token_choices)
+    spec = RequestSpec(prompt_tokens_target=64, max_tokens=probe_max_tokens)
     prompt = factory.build(spec)
-    print(f"[probe] 发送单请求（prompt≈{spec.prompt_tokens_target} tok, max_tokens={spec.max_tokens}）...")
+    thinking = "off" if cfg.requests.disable_thinking else "on"
+    print(
+        f"[probe] 发送单请求（prompt≈{spec.prompt_tokens_target} tok, "
+        f"max_tokens={spec.max_tokens}, thinking={thinking}）..."
+    )
     result = await execute_request(
         cfg.service, cfg.requests, prompt, spec,
         stage_id=0, concurrency=1, worker_id=0, is_warmup=0, mode="probe",

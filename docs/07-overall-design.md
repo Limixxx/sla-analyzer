@@ -195,6 +195,12 @@ sample_spec：两次相互独立的加权抽样（不是配对表）
     prompt_tokens_target = weighted_choice(prompt_token_targets, prompt_weights)  # [512,2048,8192]×[.2,.5,.3]
     max_tokens           = weighted_choice(output_token_choices,  output_weights) # [128,256]×[.7,.3]
     → 二维组合是独立乘积：512/256 与 8192/128 都会出现
+
+请求体附加字段（build_payload）：
+    disable_thinking = true 时合并 thinking_body（默认 chat_template_kwargs={enable_thinking=false}）
+    extra_body 无条件合并（先 extra_body，后 thinking_body，后者优先）
+    → 压测必须关闭思考：思考 token 计入 max_tokens 但不产生可见输出，
+      预算被吃光时 finish_reason=length 且 content 为空，会被判为 reasoning_only
 ```
 
 两条必然后果（读报告和改配置时都要记住）：

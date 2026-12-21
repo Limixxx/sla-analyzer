@@ -8,7 +8,7 @@ base_url = "http://127.0.0.1:9990"
 api_key = ""
 # OpenAI 兼容端点；纯 completions 端点也可（工具自动适配 prompt/messages 形态）
 path = "/v1/chat/completions"
-model = "default"
+model = "DeepSeek-V4.1-Flash"
 # 单请求整体超时：分钟级请求必须显著大于最长合法请求时长，否则误判为超时失败
 timeout_s = 600.0
 connect_timeout_s = 10.0
@@ -19,7 +19,7 @@ verify_tls = false
 # TTFT 目标（首 token 时间），秒。口径为客户端视角：从建连前起算，
 # 含 TCP/TLS 建连与请求写出；建连开销单独记录为 connect_ms 并在报告中给出分位数，
 # 跨机房/TLS 部署下解读时应予扣除
-ttft_target_s = 2.0
+ttft_target_s = 50.0
 # TPOT 目标（每输出 token 时间），毫秒
 tpot_target_ms = 50.0
 # 输出 token 少于此值时 TPOT 不参与判定（避免极短输出的统计噪声）
@@ -85,7 +85,7 @@ baseline_warmup_s = 5.0
 # [ctx/64, ctx/16, ctx/4]（32768 → [512, 2048, 8192]，8K → [128, 512, 2048]）。
 # 显式配置永远优先：分布应镜像生产流量画像，而非模型能力上限——
 # 128K 模型若生产流量 90% 在 2K 以内，按上限推导会把容量拐点定位错误。
-prompt_token_targets = [512, 2048, 8192]
+prompt_token_targets = [1024, 8192, 16384]
 # 各长度的采样权重；只配长度不配权重时按等权处理
 prompt_weights = [0.2, 0.5, 0.3]
 # 服务支持的上下文上限（prompt + output 不得超过）；从服务文档或 /v1/models 获取
@@ -95,6 +95,17 @@ output_token_choices = [128, 256]
 output_weights = [0.7, 0.3]
 temperature = 0.7
 stream = true
+# ---- 思考（reasoning）模式 ----
+# 压测口径必须关闭思考：推理模型的思考 token 计入 max_tokens，却不出现在
+# 可见输出里。预算被思考吃光时 finish_reason=length 且 content 为空，
+# 请求会被判为 reasoning_only / empty_completion，TTFT/TPOT 与 SLA 全部失真。
+disable_thinking = true
+# 关闭思考时合并进请求体的参数（不同后端键名不同，按服务端文档改）：
+#   vLLM / SGLang（Qwen、DeepSeek 等）：chat_template_kwargs = { enable_thinking = false }
+#   部分网关：顶层 enable_thinking = false 或 reasoning_effort = "none"
+thinking_body = { chat_template_kwargs = { enable_thinking = false } }
+# 任意附加请求体字段（inline table，如 top_p / reasoning_effort）；与 thinking_body 重叠时后者优先
+# extra_body = { top_p = 0.95 }
 # 每请求附加唯一前缀，规避前缀缓存对 TTFT 的“美化”
 unique_prefix = true
 seed = 20241030

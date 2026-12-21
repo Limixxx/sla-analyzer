@@ -494,6 +494,13 @@ python bench.py --capacity-plan results/throughput_model.npz --target-rpm 600 \
   （见 [docs/05-watermark.md](docs/05-watermark.md) 2.1）。
 - **前缀缓存**：`unique_prefix=true` 会加少量 token 换取无缓存干扰的 TTFT；
   若生产有关键前缀缓存优化，可关闭以测量"热"路径。
+- **思考模式**：对推理模型默认 `disable_thinking=true`（请求体合并
+  `chat_template_kwargs={enable_thinking=false}`）。思考 token 计入 `max_tokens`
+  却不产生可见输出，预算被吃光时会表现为 `reasoning_only`/`empty_completion`，
+  TTFT/TPOT 与 SLA 全部失真。不同后端键名不同，用 `thinking_body` 覆盖
+  （如 `thinking_body={enable_thinking=false}` 或 `reasoning_effort="none"`）；
+  需要测"开思考"口径时设 `disable_thinking=false`。输出长度仍由
+  `output_token_choices`/`output_weights` 配置。
 - **单机压力上限**：单进程闭环压测建议到数百并发；更高压力可多机运行、
   各自写独立 db 后合并 `requests` 表分析。
 - **Router 行为依赖**：A1 中的 rejected 依赖 Router 返回 429/503（或报文含

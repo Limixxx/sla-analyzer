@@ -32,6 +32,7 @@ KIND_CONN = "conn_error"              # 连接失败/重置
 KIND_STREAM_ERROR = "stream_error"    # 流内错误事件
 KIND_INCOMPLETE = "incomplete"        # 流异常结束且无内容
 KIND_EMPTY = "empty_completion"       # 成功但 0 输出 token
+KIND_REASONING_ONLY = "reasoning_only"  # 只有思考内容、无可见输出（通常是被 max_tokens 截断）
 KIND_PROTOCOL = "protocol_error"      # 响应解析失败
 KIND_ABORTED = "aborted"              # 本级结束时仍在途、被放弃的请求（不计入 A1/A2/A3）
 
@@ -92,6 +93,17 @@ class RequestResult:
         }
 
 
+def _deep_merge(base: Dict[str, Any], extra: Dict[str, Any]) -> Dict[str, Any]:
+    """递归合并 extra 到 base（extra 优先）；只对 dict 递归，其余直接覆盖。"""
+    out = dict(base)
+    for key, value in extra.items():
+        if isinstance(value, dict) and isinstance(out.get(key), dict):
+            out[key] = _deep_merge(out[key], value)
+        else:
+            out[key] = value
+    return out
+
+
 def build_payload(svc: ServiceConfig, req: RequestConfig, prompt: str, spec: RequestSpec) -> Dict[str, Any]:
     """按 chat/completions 两种端点形态构造请求体。"""
     payload: Dict[str, Any] = {"model": svc.model, "stream": req.stream}
@@ -104,6 +116,11 @@ def build_payload(svc: ServiceConfig, req: RequestConfig, prompt: str, spec: Req
     if req.stream:
         # include_usage 让末 chunk 带回真实 token 统计
         payload["stream_options"] = {"include_usage": True}
+    # 附加字段：先 extra_body，后 thinking_body（关闭思考优先，避免被覆盖）
+    if req.extra_body:
+        payload = _deep_merge(payload, req.extra_body)
+    if req.disable_thinking and req.thinking_body:
+        payload = _deep_merge(payload, req.thinking_body)
     return payload
 
 
@@ -208,18 +225,31 @@ async def _execute_request_inner(
             obj = json.loads(raw)
             usage = obj.get("usage") or {}
             content = ""
+            reasoning = ""
             choices = obj.get("choices") or []
             if choices:
-                content = (choices[0].get("message") or {}).get("content") or ""
+                message = choices[0].get("message") or {}
+                content = message.get("content") or ""
+                reasoning = message.get("reasoning_content") or ""
                 result.finish_reason = choices[0].get("finish_reason")
             result.ttft_ms = result.e2e_ms = round((time.monotonic() - t_start) * 1000.0, 3)
             result.tpot_ms = None
+            if not content and reasoning:
+                reason_tok = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                result.error_kind = KIND_REASONING_ONLY
+                result.note = (
+                    "only reasoning content, no visible output"
+                    f" (finish_reason={result.finish_reason}, reasoning_tokens={reason_tok}); "
+                    "思考模式未关闭或 max_tokens 被思考吃光"
+                )
+                return result
             _fill_tokens(result, usage, content, req)
             _finalize_success(result)
             return result
 
         # ---- 流式：逐行消费 SSE ----
         content_parts = []
+        reasoning_parts = []
         first_token_at: Optional[float] = None
         last_token_at: Optional[float] = None
         usage: Dict[str, Any] = {}
@@ -252,6 +282,11 @@ async def _execute_request_inner(
             if choice.get("finish_reason"):
                 result.finish_reason = choice["finish_reason"]
             delta = choice.get("delta") or {}
+            # reasoning_content：推理模型的思考增量，不计入可见输出（TTFT/TPOT 均以
+            # content 为准），但需要记录，用于区分"思考吃光预算"与真正的空输出
+            reasoning = delta.get("reasoning_content") or ""
+            if reasoning:
+                reasoning_parts.append(reasoning)
             content = delta.get("content") or ""
             if content:
                 now = time.monotonic()
@@ -268,6 +303,15 @@ async def _execute_request_inner(
             result.note = stream_error
             return result
         if first_token_at is None:
+            if reasoning_parts:
+                reason_tok = (usage.get("completion_tokens_details") or {}).get("reasoning_tokens")
+                result.error_kind = KIND_REASONING_ONLY
+                result.note = (
+                    "only reasoning content, no visible output"
+                    f" (finish_reason={result.finish_reason}, reasoning_tokens={reason_tok}); "
+                    "思考模式未关闭或 max_tokens 被思考吃光"
+                )
+                return result
             if not content_text and not usage:
                 result.error_kind = KIND_INCOMPLETE
                 result.note = "stream ended without any content"

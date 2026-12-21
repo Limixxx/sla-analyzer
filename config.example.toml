@@ -95,6 +95,17 @@ output_token_choices = [128, 256]
 output_weights = [0.7, 0.3]
 temperature = 0.7
 stream = true
+# ---- 思考（reasoning）模式 ----
+# 压测口径必须关闭思考：推理模型的思考 token 计入 max_tokens，却不出现在
+# 可见输出里。预算被思考吃光时 finish_reason=length 且 content 为空，
+# 请求会被判为 reasoning_only / empty_completion，TTFT/TPOT 与 SLA 全部失真。
+disable_thinking = true
+# 关闭思考时合并进请求体的参数（不同后端键名不同，按服务端文档改）：
+#   vLLM / SGLang（Qwen、DeepSeek 等）：chat_template_kwargs = { enable_thinking = false }
+#   部分网关：顶层 enable_thinking = false 或 reasoning_effort = "none"
+thinking_body = { chat_template_kwargs = { enable_thinking = false } }
+# 任意附加请求体字段（inline table，如 top_p / reasoning_effort）；与 thinking_body 重叠时后者优先
+# extra_body = { top_p = 0.95 }
 # 每请求附加唯一前缀，规避前缀缓存对 TTFT 的“美化”
 unique_prefix = true
 seed = 20241030
